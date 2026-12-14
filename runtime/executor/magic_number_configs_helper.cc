@@ -156,7 +156,8 @@ Expected<MagicNumbers> GetMagicNumbersFromModel(const Model& litert_model) {
     LITERT_ASSIGN_OR_RETURN(auto signature, litert_model.GetSignature(i));
     if (signature.Key().starts_with(kPrefillSignaturePrefix)) {
       for (const auto& input_name : signature.InputNames()) {
-        if (absl::StrContains(input_name, kMaskSubstr)) {
+        if (absl::StrContains(input_name, kMaskSubstr) &&
+            !absl::StrContains(input_name, "local")) {
           LITERT_RETURN_IF_ERROR(
               SetMagicNumberIfPrime(signature, input_name, /*input=*/true,
                                     magic_numbers.context_length));
@@ -174,10 +175,8 @@ Expected<MagicNumbers> GetMagicNumbersFromModel(const Model& litert_model) {
       }
     } else if (signature.Key().starts_with(kDecodeSignaturePrefix)) {
       for (const auto& input_name : signature.InputNames()) {
-        if (absl::StrContains(input_name, kMaskSubstr)) {
-          LITERT_RETURN_IF_ERROR(
-              SetMagicNumberIfPrime(signature, input_name, /*input=*/true,
-                                    magic_numbers.context_length));
+        if (absl::StrContains(input_name, kMaskSubstr) &&
+            !absl::StrContains(input_name, "local")) {
           LITERT_RETURN_IF_ERROR(
               SetMagicNumberIfPrime(signature, input_name, /*input=*/true,
                                     magic_numbers.context_length));

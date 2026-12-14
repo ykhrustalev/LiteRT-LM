@@ -1316,5 +1316,30 @@ TEST(MagicNumberConfigsHelperTest, IdxBlock_NonPrimeIsNotMagic) {
               ElementsAre(Pair(4099, 4096)));
 }
 
+TEST(MagicNumberConfigsHelperTest,
+     ContextLength_IgnoresLocalMaskWithPrimeDimension) {
+  // Hybrid models with a ring-buffer sliding-window layer expose both a global
+  // `mask` (dimension 4099 = magic prime) and a `local_mask` (dimension 257 =
+  // 256 ring slots + 1, which also happens to be prime). Only the global mask
+  // should set `magic_numbers.context_length`.
+  const std::string model =
+      BuildModel({{"prefill_128",
+                   {{"mask", {1, 1, 128, 4099}},
+                    {"local_mask", {1, 1, 128, 384}},
+                    {"input_pos", {128}}}},
+                  {"decode",
+                   {{"mask", {1, 1, 1, 4099}},
+                    {"local_mask", {1, 1, 1, 257}},
+                    {"input_pos", {1}}}}});
+  EXPECT_THAT(GetIdxBlockConfigs(model, 2048, {}).configs,
+              ElementsAre(Pair(4099, 2048)));
+  EXPECT_THAT(GetIdxBlockConfigs(model, 4096, {}).configs,
+              ElementsAre(Pair(4099, 4096)));
+  EXPECT_THAT(
+      GetIdxBlockConfigs(model, 8192, {.allow_context_length_expansion = true})
+          .configs,
+      ElementsAre(Pair(4099, 8192)));
+}
+
 }  // namespace
 }  // namespace litert::lm

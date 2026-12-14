@@ -528,6 +528,38 @@ absl::Status LlmLiteRtCompiledModelExecutorBase::CreatePrefillInputBuffers(
         prefill_signatures_.input_attn_mask.value(),
         std::move(attn_mask_buffer));
     if (prefill_signatures_.input_attn_mask_local.has_value()) {
+      ABSL_ASSIGN_OR_RETURN(
+          bool is_local_attn_dyn,
+          HasDynamicDim(*compiled_model_, prefill_signature,
+                        prefill_signatures_.input_attn_mask_local.value()));
+      if (is_local_attn_dyn) {
+        int local_kv_len = context_length;
+        if (executor_metadata_ != nullptr) {
+          for (const auto& sb :
+               executor_metadata_->llm_executor_metadata().state_buffers()) {
+            if (sb.type() == proto::StateBuffer::TYPE_LOCAL_KEY_CACHE ||
+                sb.type() == proto::StateBuffer::TYPE_LOCAL_VALUE_CACHE) {
+              if (!sb.prefill_input_name().empty() && sb.has_sequence_axis()) {
+                auto local_type = compiled_model_->GetInputTensorType(
+                    prefill_signature, sb.prefill_input_name());
+                if (local_type.HasValue()) {
+                  const auto& dims = local_type->Layout().Dimensions();
+                  const int axis = sb.sequence_axis();
+                  if (axis >= 0 && axis < static_cast<int>(dims.size()) &&
+                      dims[axis] > 0) {
+                    local_kv_len = dims[axis] + sequence_length;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+        }
+        std::vector<int> local_shape = {1, 1, sequence_length, local_kv_len};
+        LITERT_RETURN_IF_ERROR(compiled_model_->ResizeInputTensor(
+            prefill_signature,
+            prefill_signatures_.input_attn_mask_local.value(), local_shape));
+      }
       LITERT_ASSIGN_OR_RETURN(
           auto attn_mask_local_buffer,
           compiled_model_->CreateInputBuffer(
@@ -3554,7 +3586,7 @@ LlmLiteRtCompiledModelExecutorDynamic::Create(
     }
     bool is_attn_mask_input =
         signatures.input_attn_mask.has_value() &&
-        absl::StartsWith(input_name, signatures.input_attn_mask.value());
+        input_name == signatures.input_attn_mask.value();
     if (!is_attn_mask_input) {
       LITERT_ASSIGN_OR_RETURN(auto input_buffer,
                               compiled_model->CreateInputBuffer(
