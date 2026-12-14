@@ -1085,9 +1085,13 @@ absl::Status NpuKVCache::CopySingleKVCacheBuffer(
       }
     }
     if (seq_dim_idx < 0) {
-      // Identical shapes and no axis to fall back on: assume `src` and `dst`
-      // alias the same allocation, so there is nothing to migrate.
-      return absl::OkStatus();
+      // Identical shapes and no explicit sequence axis (e.g. fixed-shape conv
+      // state buffers): use axis 0 so aliased buffers still no-op below while
+      // distinct allocations are copied byte-for-byte.
+      if (src_dims.empty()) {
+        return absl::OkStatus();
+      }
+      seq_dim_idx = 0;
     }
   } else if (seq_dim_idx >= static_cast<int>(src_dims.size())) {
     return absl::InvalidArgumentError(absl::StrCat(

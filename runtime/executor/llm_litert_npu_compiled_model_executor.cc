@@ -258,8 +258,7 @@ LlmLiteRtNpuCompiledModelExecutor::AllocateTextDecoderBuffers(
     if (decode_sig.HasValue()) {
       for (auto input_name : decode_sig->InputNames()) {
         if (absl::StartsWith(input_name, kv_cache_k_root_name) ||
-            absl::StartsWith(input_name, kv_cache_v_root_name) ||
-            absl::StartsWith(input_name, kv_cache_c_root_name)) {
+            absl::StartsWith(input_name, kv_cache_v_root_name)) {
           auto tensor = decode_sig->InputTensor(input_name);
           if (tensor.HasValue()) {
             auto type = tensor->RankedTensorType();
@@ -3384,8 +3383,7 @@ LlmLiteRtNpuCompiledModelExecutor::DetermineMaxSequenceLengthStaticModel(
         text_decoder_model.FindSignature(prefill_sigs.prefill));
     for (auto input_name : prefill_signature.InputNames()) {
       if (absl::StartsWith(input_name, kv_cache_k_root_name) ||
-          absl::StartsWith(input_name, kv_cache_v_root_name) ||
-          absl::StartsWith(input_name, kv_cache_c_root_name)) {
+          absl::StartsWith(input_name, kv_cache_v_root_name)) {
         LITERT_ASSIGN_OR_RETURN(const litert::SimpleTensor& tensor,
                                 prefill_signature.InputTensor(input_name));
         LITERT_ASSIGN_OR_RETURN(::litert::RankedTensorType type,
@@ -3503,10 +3501,13 @@ LlmLiteRtNpuCompiledModelExecutor::BuildContextGroup(
 
   // Resolve the layout against the buffers this group actually owns. For
   // dynamic models the hardware buckets the request, so `resolved_context_size`
-  // (not the requested size) is the real cache length; static models report 0
-  // here and use their nominal `context_size`.
+  // (not the requested size) is the real cache length; static multi-context
+  // groups use their nominal `context_size` so fixed-size auxiliary buffers
+  // cannot inflate the bucket's global cache length.
   const int layout_cache_length =
-      resolved_context_size > 0 ? resolved_context_size : context_size;
+      (!requested_context_size.has_value() && context_size > 0)
+          ? context_size
+          : (resolved_context_size > 0 ? resolved_context_size : context_size);
   built.group.layout = NpuGraphLayout::Resolve(
       prefill_signatures.size, layout_cache_length,
       built.group.input_kv_cache_buffers, executor_metadata);
@@ -3556,39 +3557,22 @@ LlmLiteRtNpuCompiledModelExecutor::CreateStaticContextGroups(
   }
 
   // =========================================================================
-  // Phase 2: Create Aliased Context Groups for Smaller Context Sizes
+  // Phase 2: Create Distinct Context Groups for Smaller Context Sizes
+  // Aliasing smaller KV views onto the largest AHardwareBuffer fails with
+  // QNN_MEM_ERROR_ALREADY_REGISTERED (8002) when switching buckets on Qualcomm
+  // HTP, so each static context group owns its own KV/state buffers.
   // =========================================================================
-  const auto& master_kv_buffers =
-      context_groups[largest_group_idx].input_kv_cache_buffers;
-
   for (size_t i = 0; i + 1 < sorted_supported_context_sizes.size(); ++i) {
     const int ctx_size = sorted_supported_context_sizes[i];
     const std::string decode_sig = decode_signature_for(ctx_size);
     const std::string verify_sig = verify_signature_for(ctx_size);
-
-    LITERT_ASSIGN_OR_RETURN(auto decode_signature,
-                            text_decoder_model->FindSignature(decode_sig));
-
-    // Alias all KV cache tensors from the master buffers.
-    absl::flat_hash_map<absl::string_view, TensorBuffer> aliased_kv_buffers;
-    for (const auto& [name, master_buf] : master_kv_buffers) {
-      auto input_tensor = decode_signature.InputTensor(name);
-      if (!input_tensor.HasValue()) {
-        continue;
-      }
-      LITERT_ASSIGN_OR_RETURN(auto target_type,
-                              input_tensor->RankedTensorType());
-      LITERT_ASSIGN_OR_RETURN(auto alias_buf,
-                              CreateAliasBuffer(env, master_buf, target_type));
-      aliased_kv_buffers.insert_or_assign(name, std::move(alias_buf));
-    }
 
     LITERT_ASSIGN_OR_RETURN(
         BuiltContextGroup built,
         BuildContextGroup(
             env, text_decoder_model, text_decoder_compiled_model,
             BuildResolvedPrefillSignatures(prefill_size, ctx_size), decode_sig,
-            verify_sig, ctx_size, std::move(aliased_kv_buffers),
+            verify_sig, ctx_size, /*input_kv_cache_buffers=*/{},
             kv_quant_params, kv_cache_init_value,
             /*requested_context_size=*/std::nullopt, executor_metadata));
     context_groups[i] = std::move(built.group);

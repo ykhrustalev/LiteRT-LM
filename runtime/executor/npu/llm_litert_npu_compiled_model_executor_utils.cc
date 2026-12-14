@@ -975,6 +975,9 @@ ExtractKVCacheBufferInfoMap(
       executor_metadata->has_llm_executor_metadata()) {
     for (const auto& sb :
          executor_metadata->llm_executor_metadata().state_buffers()) {
+      if (sb.type() == proto::StateBuffer::TYPE_LINEAR_ATTENTION) {
+        continue;
+      }
       NpuGraphLayout::KVCacheBuffer info;
       if (sb.has_sequence_axis()) {
         info.sequence_axis = sb.sequence_axis();
@@ -1082,7 +1085,8 @@ ExtractKVCacheBufferInfoMap(
   // missing metadata.
   for (const auto& [name, buffer] : input_kv_cache_buffers) {
     if (absl::StartsWith(name, "kv_slice_") ||
-        absl::StartsWith(name, "kv_cache_slice_")) {
+        absl::StartsWith(name, "kv_cache_slice_") ||
+        absl::StartsWith(name, kKvCacheCRootName)) {
       continue;
     }
     std::string name_str(name);
@@ -1303,8 +1307,7 @@ bool DetectUsesRingbuffer(
   std::set<int64_t> cache_seqs;
   for (const auto& [name, buffer] : input_kv_cache_buffers) {
     if (name.starts_with(kKvCacheKRootName) ||
-        name.starts_with(kKvCacheVRootName) ||
-        name.starts_with(kKvCacheCRootName)) {
+        name.starts_with(kKvCacheVRootName)) {
       auto tensor_type_expected = buffer.TensorType();
       if (tensor_type_expected.HasValue()) {
         auto dims = tensor_type_expected->Layout().Dimensions();

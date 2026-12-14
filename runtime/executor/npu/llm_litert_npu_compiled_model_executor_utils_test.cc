@@ -626,6 +626,65 @@ TEST_F(ExecutorUtilsTest,
   EXPECT_TRUE(DetectUsesRingbuffer(mixed_buffers, nullptr));
 }
 
+TEST_F(ExecutorUtilsTest,
+       DetectUsesRingbuffer_IgnoresFixedShapeConvStateBuffers) {
+  absl::flat_hash_map<absl::string_view, TensorBuffer> buffers;
+  std::vector<float> kv_data(1 * 4 * 1024 * 128, 0.0f);
+  std::vector<float> conv_data(1 * 6 * 2048, 0.0f);
+  buffers.emplace("kv_cache_k_2",
+                  CreateTensorBufferWithDims(kv_data, ElementType::Float32,
+                                             {1, 4, 1024, 128}));
+  buffers.emplace("kv_cache_c_0",
+                  CreateTensorBufferWithDims(conv_data, ElementType::Float32,
+                                             {1, 6, 2048}));
+
+  EXPECT_FALSE(DetectUsesRingbuffer(buffers, nullptr));
+}
+
+TEST_F(ExecutorUtilsTest,
+       ExtractKVCacheBufferInfoMap_SkipsLinearAttentionConvStates) {
+  absl::flat_hash_map<absl::string_view, TensorBuffer> buffers;
+  std::vector<float> global_kv(1 * 4 * 4096 * 16, 0.0f);
+  std::vector<float> local_kv(1 * 4 * 256 * 16, 0.0f);
+  std::vector<float> conv_state(1 * 6 * 2048, 0.0f);
+  buffers.emplace("kv_cache_k_2",
+                  CreateTensorBufferWithDims(global_kv, ElementType::Float32,
+                                             {1, 4, 4096, 16}));
+  buffers.emplace("kv_cache_k_4",
+                  CreateTensorBufferWithDims(local_kv, ElementType::Float32,
+                                             {1, 4, 256, 16}));
+  buffers.emplace("kv_cache_c_0",
+                  CreateTensorBufferWithDims(conv_state, ElementType::Float32,
+                                             {1, 6, 2048}));
+
+  proto::ExecutorMetadata metadata;
+  auto* llm_meta = metadata.mutable_llm_executor_metadata();
+  auto* sb_global = llm_meta->add_state_buffers();
+  sb_global->set_type(proto::StateBuffer::TYPE_GLOBAL_KEY_CACHE);
+  sb_global->set_decode_input_name("kv_cache_k_2");
+  sb_global->set_sequence_axis(2);
+  auto* sb_local = llm_meta->add_state_buffers();
+  sb_local->set_type(proto::StateBuffer::TYPE_LOCAL_KEY_CACHE);
+  sb_local->set_decode_input_name("kv_cache_k_4");
+  sb_local->set_sequence_axis(2);
+  auto* sb_conv = llm_meta->add_state_buffers();
+  sb_conv->set_type(proto::StateBuffer::TYPE_LINEAR_ATTENTION);
+  sb_conv->set_decode_input_name("kv_cache_c_0");
+
+  auto info_map = ExtractKVCacheBufferInfoMap(
+      buffers, /*global_cache_length=*/4096, &metadata);
+  EXPECT_FALSE(info_map.contains("kv_cache_c_0"));
+  ASSERT_TRUE(info_map.contains("kv_cache_k_2"));
+  EXPECT_FALSE(info_map.at("kv_cache_k_2").is_local);
+  ASSERT_TRUE(info_map.contains("kv_cache_k_4"));
+  EXPECT_TRUE(info_map.at("kv_cache_k_4").is_local);
+
+  // Fallback path (no metadata) also skips kv_cache_c_* buffers.
+  auto fallback_map = ExtractKVCacheBufferInfoMap(
+      buffers, /*global_cache_length=*/4096, /*executor_metadata=*/nullptr);
+  EXPECT_FALSE(fallback_map.contains("kv_cache_c_0"));
+}
+
 TEST_F(ExecutorUtilsTest, ResolveGraphLayout_Tier3FullMetadata) {
   absl::flat_hash_map<absl::string_view, TensorBuffer> buffers;
   proto::ExecutorMetadata metadata;

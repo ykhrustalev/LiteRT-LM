@@ -1193,6 +1193,45 @@ TEST_F(NpuKVCacheTest, CopySingleKVCacheBufferRejectsRankMismatch) {
               StatusIs(absl::StatusCode::kInvalidArgument));
 }
 
+TEST_F(NpuKVCacheTest, CopySingleKVCacheBufferCopiesDistinctFixedShapeConvState) {
+  std::vector<float> src_data(1 * 6 * 8);
+  for (size_t i = 0; i < src_data.size(); ++i) {
+    src_data[i] = static_cast<float>(i + 1);
+  }
+  TensorBuffer src = CreateTensorBufferWithDims(
+      src_data, ElementType::Float32, {1, 6, 8});
+  TensorBuffer dst = CreateTensorBufferWithDims(
+      std::vector<float>(src_data.size(), -1.0f), ElementType::Float32,
+      {1, 6, 8});
+
+  // No explicit sequence axis (`-1`) and identical shapes: distinct buffers
+  // (such as per-bucket conv states) must copy byte-for-byte.
+  ASSERT_OK(NpuKVCache::CopySingleKVCacheBuffer(
+      src, dst, /*active_seq_len=*/2, /*kv_cache_init_value=*/0,
+      /*sequence_axis=*/-1));
+  auto dst_lock = TensorBufferScopedLock::Create<float>(
+      dst, TensorBuffer::LockMode::kRead);
+  ASSERT_TRUE(dst_lock.HasValue());
+  for (size_t i = 0; i < src_data.size(); ++i) {
+    EXPECT_EQ(dst_lock->second[i], src_data[i]) << "Mismatch at index " << i;
+  }
+
+  // Aliased identical-shape buffers with sequence_axis=-1 remain a no-op.
+  RankedTensorType alias_type(ElementType::Float32,
+                              Layout(::litert::Dimensions{1, 6, 8}));
+  LITERT_ASSERT_OK_AND_ASSIGN(TensorBuffer alias_dst,
+                              CreateAliasBuffer(*env_, src, alias_type));
+  ASSERT_OK(NpuKVCache::CopySingleKVCacheBuffer(
+      src, alias_dst, /*active_seq_len=*/2, /*kv_cache_init_value=*/0,
+      /*sequence_axis=*/-1));
+  auto alias_lock = TensorBufferScopedLock::Create<float>(
+      alias_dst, TensorBuffer::LockMode::kRead);
+  ASSERT_TRUE(alias_lock.HasValue());
+  for (size_t i = 0; i < src_data.size(); ++i) {
+    EXPECT_EQ(alias_lock->second[i], src_data[i]) << "Aliased index " << i;
+  }
+}
+
 TEST_F(NpuKVCacheTest, SingleHeadCopyAndClearKVCache) {
   constexpr int kOldSeqLen = 640;
   constexpr int kNewSeqLen = 1024;
